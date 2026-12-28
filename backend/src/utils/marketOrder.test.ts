@@ -31,10 +31,10 @@ function seedBook(symbol: string) {
 
     const bids = createTree();
     bids.set(parsePrice(98), [
-        makeOrder({ id: "bid-1", userId: "buyer-1", side: "BUY", symbol, price: parsePrice(98), quantity: parseQuantity(4, symbol) })
+        makeOrder({ id: "bid-1", userId: "buyer-1", side: "BUY", symbol, price: parsePrice(98), quantity: parseQuantity(4, symbol), lockedQuoteAmount: parseInr(392) })
     ]);
     bids.set(parsePrice(95), [
-        makeOrder({ id: "bid-2", userId: "buyer-2", side: "BUY", symbol, price: parsePrice(95), quantity: parseQuantity(2, symbol) })
+        makeOrder({ id: "bid-2", userId: "buyer-2", side: "BUY", symbol, price: parsePrice(95), quantity: parseQuantity(2, symbol), lockedQuoteAmount: parseInr(190) })
     ]);
 
     ORDERBOOK[symbol] = { asks, bids };
@@ -169,7 +169,7 @@ describe("matchOrder market refunds", () => {
             bids: createTree(),
         };
         BALANCES.buyer = {
-            INR: { available: 0n, locked: parseInr(12000), balanceId: "inr-buyer" },
+            INR: { available: 0n, locked: parseInr(12321), balanceId: "inr-buyer" },
             SOL: { available: 0n, locked: 0n, balanceId: "sol-buyer" },
         };
         BALANCES["seller-1"] = {
@@ -184,6 +184,7 @@ describe("matchOrder market refunds", () => {
             symbol: "SOL",
             price: parsePrice(111),
             quantity: parseQuantity(111, "SOL"),
+            lockedQuoteAmount: parseInr(12321),
         });
 
         const result = matchOrder(buyOrder, "stock-id");
