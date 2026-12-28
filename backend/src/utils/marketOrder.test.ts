@@ -169,6 +169,20 @@ describe("price priority and reserved funds", () => {
         expect(result.actualQuote).toBe(1n);
         expect(BALANCES.buyer!.INR!.locked).toBe(0n);
     });
+
+    test("if even one base unit is unaffordable the entire reservation is refunded", () => {
+        const ask = limit("seller", "SELL", unit + 1n);
+        matchOrder(ask, "stock");
+        fund("buyer", 1n, 0n);
+        const result = matchOrder(makeOrder({
+            id: "market", userId: "buyer", side: "BUY", symbol, type: "MARKET", lockedQuoteAmount: 1n,
+        }), "stock");
+        expect(result.status).toBe("CANCELLED");
+        expect(result.fills).toHaveLength(0);
+        expect(result.refundQuote).toBe(1n);
+        expect(BALANCES.buyer!.INR!.available).toBe(1n);
+        expect(ask.filledQuantity).toBe(0n);
+    });
 });
 
 describe("matchOrder market refunds", () => {
