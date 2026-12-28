@@ -13,14 +13,11 @@ import { initWS } from "./ws";
 import jwt from "jsonwebtoken";
 
 import { loginSchema, orderSchema, signupSchema } from "./schemas/zodSchema";
-import { serializeOrderForQueue, type MemoryOrder } from "./types/order";
 import {
-    calculateQuote,
     formatInr,
     formatPrice,
     formatQuantity,
     getAssetScale,
-    parsePrice,
     parseQuantity,
     parseUnits,
     unitsToNumber,
@@ -30,7 +27,7 @@ import { assureBalance } from "./utils/assureBalance";
 import { ORDERS, ORDERBOOK, BALANCES, CANDLES, STOCK_BY_SYMBOL } from "./state";
 import { advanceCandlesIfNeeded, getCandleSnapshot } from "./utils/candle";
 import { estimateMarketBuy, estimateMarketSell } from "./utils/marketOrder";
-import { restoreOpenOrders } from "./utils/orderSync";
+import { openOrderFromDb, openOrderInclude, restoreOpenOrders } from "./utils/orderSync";
 import { formatBalancesForPublish, publishBalance, publishOrderbook } from "./utils/publish";
 import { getTickerStats } from "./utils/ticker";
 import { lockAndQueueOrder } from "./utils/orderPlacement";
@@ -285,7 +282,7 @@ app.delete("/order/:orderId", authMiddleware, async (req: CustomRequest, res: Re
     if (!order) {
         const dbOrder = await prisma.order.findUnique({
             where: { id: orderId },
-            include: { stock: true },
+            include: openOrderInclude,
         });
 
         if (!dbOrder) {
@@ -304,39 +301,8 @@ app.delete("/order/:orderId", authMiddleware, async (req: CustomRequest, res: Re
             return res.status(400).json({ message: "Order cannot be cancelled" });
         }
 
-        const newOrder: MemoryOrder = {
-            id: dbOrder.id,
-            userId: dbOrder.userId,
-            side: dbOrder.side,
-            type: dbOrder.type,
-            symbol: dbOrder.stock.symbol,
-            price: parsePrice(dbOrder.price.toString()),
-            quantity: parseQuantity(dbOrder.quantity.toString(), dbOrder.stock.symbol),
-            filledQuantity: parseQuantity(dbOrder.filledQuantity.toString(), dbOrder.stock.symbol),
-            status: dbOrder.status,
-        };
-
-        ORDERS.push(newOrder);
-
-        if (!ORDERBOOK[newOrder.symbol]) {
-            ORDERBOOK[newOrder.symbol] = {
-            bids: new BTree(undefined, (a, b) => (a < b ? -1 : a > b ? 1 : 0)),
-            asks: new BTree(undefined, (a, b) => (a < b ? -1 : a > b ? 1 : 0)),
-        };
-        }
-        const firm = ORDERBOOK[newOrder.symbol]!;
-        const bookSide = newOrder.side === "BUY" ? firm.bids : firm.asks;
-        if (newOrder.price !== undefined) {
-            let list = bookSide.get(newOrder.price);
-            if (!list) {
-                list = [];
-                bookSide.set(newOrder.price, list);
-            }
-            if (!list.some((entry) => entry.id === newOrder.id)) {
-                list.push(newOrder);
-            }
-        }
-        order = newOrder;
+        order = openOrderFromDb(dbOrder);
+        ORDERS.push(order);
     }
 
     if (order.userId !== req.id) {
@@ -349,6 +315,13 @@ app.delete("/order/:orderId", authMiddleware, async (req: CustomRequest, res: Re
 
     if (order.type !== "LIMIT" || order.price == null) {
         return res.status(400).json({ message: "Only open limit orders can be cancelled" });
+    }
+
+    const asset = order.side === "BUY" ? "INR" : order.symbol;
+    const balance = BALANCES[order.userId]?.[asset];
+    const refund = order.side === "BUY" ? order.lockedQuoteAmount : order.quantity - order.filledQuantity;
+    if (!balance || refund === undefined || refund < 0n || refund > balance.locked) {
+        return res.status(500).json({ message: "Inconsistent order reservation" });
     }
 
     const firm = ORDERBOOK[order.symbol];
@@ -369,6 +342,10 @@ app.delete("/order/:orderId", authMiddleware, async (req: CustomRequest, res: Re
     }
 
     order.status = "CANCELLED";
+    balance.available += refund;
+    balance.locked -= refund;
+    order.lockedQuoteAmount = undefined;
+    queueBalanceUpdate(balance.balanceId, balance.available, balance.locked, asset);
 
     let stockId = STOCK_BY_SYMBOL[order.symbol]?.id;
     if (!stockId) {
@@ -380,30 +357,6 @@ app.delete("/order/:orderId", authMiddleware, async (req: CustomRequest, res: Re
     }
     if (stockId) {
         queueOrderUpsert(order, stockId);
-    }
-
-    const quantity = order.quantity - order.filledQuantity;
-
-    if (quantity > 0n) {
-        if (order.side === "BUY") {
-            const inrBalance = await assureBalance(order.userId, "INR");
-            const refundAmount = order.lockedQuoteAmount ?? calculateQuote(quantity, order.price!, order.symbol, "up");
-
-            inrBalance.available += refundAmount;
-            inrBalance.locked -= refundAmount;
-
-            order.lockedQuoteAmount = undefined;
-
-            queueBalanceUpdate(inrBalance.balanceId, inrBalance.available, inrBalance.locked, "INR");
-
-        } else {
-            const stockBalance = await assureBalance(order.userId, order.symbol);
-
-            stockBalance.available += quantity;
-            stockBalance.locked -= quantity;
-
-            queueBalanceUpdate(stockBalance.balanceId, stockBalance.available, stockBalance.locked, order.symbol);
-        }
     }
 
     publishOrderbook(order.symbol);
