@@ -155,6 +155,12 @@ export function roundQuote(numerator: bigint, symbol: string, rounding: Rounding
     return (numerator + divisor / 2n) / divisor;
 }
 
+// A partial fill may already have paid the fractional paise on the remaining bid.
+export function remainingBidLock(spent: bigint, remaining: bigint, price: bigint, symbol: string): bigint {
+    if (remaining === 0n) return 0n;
+    return roundQuote(spent + remaining * price, symbol, "up") - roundQuote(spent, symbol);
+}
+
 export function calculateFee(quotePaise: bigint, bps: bigint, rounding: RoundingMode = "up"): bigint {
     if (quotePaise === 0n || bps === 0n) {
         return 0n;

@@ -9,6 +9,8 @@ export type MemoryOrder = {
     filledQuantity: bigint;
     status: "PENDING" | "PARTIALLY_FILLED" | "FILLED" | "CANCELLED";
     lockedQuoteAmount?: bigint;
+    // Sum of price (paise) × quantity (base units) for a partially filled bid.
+    filledQuoteNumerator?: bigint;
 };
 
 export interface SerializedOrderPacket {
