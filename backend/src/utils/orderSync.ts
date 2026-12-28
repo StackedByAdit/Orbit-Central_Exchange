@@ -2,7 +2,8 @@ import { prisma } from "../prisma";
 import { ORDERS, ORDERBOOK } from "../state";
 import type { MemoryOrder } from "../types/order";
 import BTree from "sorted-btree";
-import { calculateQuote, parsePrice, parseQuantity, priceToDecimalString, quantityToDecimalString } from "./precision";
+import type { Prisma } from "../../generated/prisma/client";
+import { remainingBidLock, parsePrice, parseQuantity, priceToDecimalString, quantityToDecimalString } from "./precision";
 
 function orderStatus(order: MemoryOrder): MemoryOrder["status"] {
     if (order.status === "CANCELLED") return "CANCELLED";
@@ -51,13 +52,37 @@ export async function upsertOrder(order: MemoryOrder, stockId: string) {
     });
 }
 
+export const openOrderInclude = {
+    stock: true,
+    buyFills: { select: { quantity: true, price: true } },
+} as const;
+
+export function openOrderFromDb(row: Prisma.OrderGetPayload<{ include: typeof openOrderInclude }>): MemoryOrder {
+    const symbol = row.stock.symbol;
+    const price = parsePrice(row.price!.toFixed());
+    const quantity = parseQuantity(row.quantity.toFixed(), symbol);
+    const filledQuantity = parseQuantity(row.filledQuantity.toFixed(), symbol);
+    const order: MemoryOrder = {
+        id: row.id, userId: row.userId, side: row.side, type: row.type,
+        symbol, price, quantity, filledQuantity, status: row.status,
+    };
+    if (row.side === "BUY") {
+        // Earlier fills can have price improvement. Rebuild the exact cost from those fills.
+        const spent = row.buyFills.reduce((sum, fill) =>
+            sum + parseQuantity(fill.quantity.toFixed(), symbol) * parsePrice(fill.price.toFixed()), 0n);
+        order.filledQuoteNumerator = spent;
+        order.lockedQuoteAmount = remainingBidLock(spent, quantity - filledQuantity, price, symbol);
+    }
+    return order;
+}
+
 export async function restoreOpenOrders() {
     const openOrders = await prisma.order.findMany({
         where: {
             type: "LIMIT",
             status: { in: ["PENDING", "PARTIALLY_FILLED"] },
         },
-        include: { stock: true },
+        include: openOrderInclude,
         orderBy: { createdAt: "asc" },
     });
 
@@ -65,26 +90,7 @@ export async function restoreOpenOrders() {
         if (ORDERS.some((order) => order.id === row.id)) continue;
         if (row.price == null) continue;
 
-        const qtyBi = parseQuantity(row.quantity.toString(), row.stock.symbol);
-        const filledBi = parseQuantity(row.filledQuantity.toString(), row.stock.symbol);
-        const remainingBi = qtyBi > filledBi ? qtyBi - filledBi : 0n;
-        const priceBi = parsePrice(row.price.toString());
-
-        const order: MemoryOrder = {
-            id: row.id,
-            userId: row.userId,
-            side: row.side,
-            type: row.type,
-            symbol: row.stock.symbol,
-            price: priceBi,
-            quantity: qtyBi,
-            filledQuantity: filledBi,
-            status: row.status,
-            lockedQuoteAmount: row.side === "BUY" && remainingBi > 0n
-                ? calculateQuote(remainingBi, priceBi, row.stock.symbol, "up")
-                : undefined,
-        };
-
+        const order = openOrderFromDb(row);
         ORDERS.push(order);
 
         if (!ORDERBOOK[order.symbol]) {

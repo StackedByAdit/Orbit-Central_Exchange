@@ -1,5 +1,5 @@
 import { ORDERBOOK } from "../state";
-import { calculateQuote, getAssetScale } from "./precision";
+import { roundQuote } from "./precision";
 
 export interface MarketWalkFill {
     price: bigint;
@@ -28,7 +28,7 @@ export function walkAsks(symbol: string, quantity: bigint): MarketWalkResult {
     }
 
     let remaining = quantity;
-    let estimatedQuote = 0n;
+    let numerator = 0n;
     const fills: MarketWalkFill[] = [];
 
     for (const [price, ordersAtPrice] of firm.asks.entries()) {
@@ -40,17 +40,13 @@ export function walkAsks(symbol: string, quantity: bigint): MarketWalkResult {
 
         const take = remaining < available ? remaining : available;
         fills.push({ price, quantity: take });
-        const tradeQuote = calculateQuote(take, price, symbol, "up");
-        estimatedQuote += tradeQuote;
+        numerator += take * price;
         remaining -= take;
     }
 
     const fillableQuantity = quantity - remaining;
-    const scale = getAssetScale(symbol);
-    const divisor = 10n ** BigInt(scale.decimals);
-    const averagePrice = fillableQuantity > 0n
-        ? (estimatedQuote * divisor) / fillableQuantity
-        : 0n;
+    const estimatedQuote = roundQuote(numerator, symbol, "up");
+    const averagePrice = fillableQuantity > 0n ? numerator / fillableQuantity : 0n;
 
     return { fillableQuantity, estimatedQuote, averagePrice, fills };
 }
@@ -63,28 +59,28 @@ export function walkBids(symbol: string, quantity: bigint): MarketWalkResult {
 
     let remaining = quantity;
     let estimatedQuote = 0n;
+    let numerator = 0n;
     const fills: MarketWalkFill[] = [];
 
     for (const [price, ordersAtPrice] of firm.bids.entriesReversed()) {
         if (remaining <= 0n) break;
         if (!ordersAtPrice) continue;
 
-        const available = availableAtPrice(ordersAtPrice);
-        if (available <= 0n) continue;
-
-        const take = remaining < available ? remaining : available;
-        fills.push({ price, quantity: take });
-        const tradeQuote = calculateQuote(take, price, symbol, "down");
-        estimatedQuote += tradeQuote;
-        remaining -= take;
+        const before = remaining;
+        for (const bid of ordersAtPrice) {
+            const available = bid.quantity - bid.filledQuantity;
+            const take = remaining < available ? remaining : available;
+            const spent = bid.filledQuoteNumerator ?? 0n;
+            estimatedQuote += roundQuote(spent + take * price, symbol) - roundQuote(spent, symbol);
+            numerator += take * price;
+            remaining -= take;
+            if (remaining === 0n) break;
+        }
+        if (before > remaining) fills.push({ price, quantity: before - remaining });
     }
 
     const fillableQuantity = quantity - remaining;
-    const scale = getAssetScale(symbol);
-    const divisor = 10n ** BigInt(scale.decimals);
-    const averagePrice = fillableQuantity > 0n
-        ? (estimatedQuote * divisor) / fillableQuantity
-        : 0n;
+    const averagePrice = fillableQuantity > 0n ? numerator / fillableQuantity : 0n;
 
     return { fillableQuantity, estimatedQuote, averagePrice, fills };
 }

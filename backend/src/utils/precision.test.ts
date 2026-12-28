@@ -133,6 +133,7 @@ describe("Accounting Invariant & Conservation Laws", () => {
             type: "LIMIT",
             price,
             quantity: buyQty,
+            lockedQuoteAmount: calculateQuote(buyQty, price, "SOL", "up"),
             filledQuantity: 0n,
             status: "PENDING",
         };
@@ -179,10 +180,11 @@ describe("Accounting Invariant & Conservation Laws", () => {
         ORDERBOOK.SOL.asks.set(price, [restingSell]);
 
         const quotePerFill = calculateQuote(singleFillQty, price, "SOL", "half_up");
+        const reservation = calculateQuote(singleFillQty, price, "SOL", "up");
         const totalExpectedQuote = quotePerFill * BigInt(totalFills);
 
         BALANCES.buyer = {
-            INR: { available: 0n, locked: totalExpectedQuote, balanceId: "b-inr" },
+            INR: { available: 0n, locked: reservation * BigInt(totalFills), balanceId: "b-inr" },
             SOL: { available: 0n, locked: 0n, balanceId: "b-sol" },
         };
         BALANCES.seller = {
@@ -199,6 +201,7 @@ describe("Accounting Invariant & Conservation Laws", () => {
                 type: "LIMIT",
                 price,
                 quantity: singleFillQty,
+                lockedQuoteAmount: reservation,
                 filledQuantity: 0n,
                 status: "PENDING",
             };
@@ -207,6 +210,7 @@ describe("Accounting Invariant & Conservation Laws", () => {
         }
 
         expect(BALANCES.seller!.INR!.available).toBe(totalExpectedQuote);
+        expect(BALANCES.buyer!.INR!.available).toBe(reservation * BigInt(totalFills) - totalExpectedQuote);
         expect(BALANCES.buyer!.INR!.locked).toBe(0n);
         expect(BALANCES.buyer!.SOL!.available).toBe(totalSellQty);
         expect(BALANCES.seller!.SOL!.locked).toBe(0n);

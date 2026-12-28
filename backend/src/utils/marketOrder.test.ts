@@ -31,10 +31,10 @@ function seedBook(symbol: string) {
 
     const bids = createTree();
     bids.set(parsePrice(98), [
-        makeOrder({ id: "bid-1", userId: "buyer-1", side: "BUY", symbol, price: parsePrice(98), quantity: parseQuantity(4, symbol) })
+        makeOrder({ id: "bid-1", userId: "buyer-1", side: "BUY", symbol, price: parsePrice(98), quantity: parseQuantity(4, symbol), lockedQuoteAmount: parseInr(392) })
     ]);
     bids.set(parsePrice(95), [
-        makeOrder({ id: "bid-2", userId: "buyer-2", side: "BUY", symbol, price: parsePrice(95), quantity: parseQuantity(2, symbol) })
+        makeOrder({ id: "bid-2", userId: "buyer-2", side: "BUY", symbol, price: parsePrice(95), quantity: parseQuantity(2, symbol), lockedQuoteAmount: parseInr(190) })
     ]);
 
     ORDERBOOK[symbol] = { asks, bids };
@@ -80,6 +80,134 @@ describe("marketOrder utils", () => {
         ORDERBOOK.SOL = { asks: createTree(), bids: createTree() };
         expect(walkAsks("SOL", parseQuantity(1, "SOL")).fillableQuantity).toBe(0n);
         expect(walkBids("SOL", parseQuantity(1, "SOL")).fillableQuantity).toBe(0n);
+    });
+});
+
+describe("price priority and reserved funds", () => {
+    const symbol = "SOL";
+    const unit = parseQuantity(1, symbol);
+
+    function fund(userId: string, inr: bigint, sol: bigint) {
+        BALANCES[userId] = {
+            INR: { available: 0n, locked: inr, balanceId: userId + "-inr" },
+            SOL: { available: 0n, locked: sol, balanceId: userId + "-sol" },
+        };
+    }
+
+    beforeEach(() => {
+        ORDERBOOK.SOL = { asks: createTree(), bids: createTree() };
+    });
+
+    function limit(id: string, side: "BUY" | "SELL", price: bigint, quantity = unit) {
+        const lockedQuoteAmount = side === "BUY" ? calculateQuote(quantity, price, symbol, "up") : undefined;
+        fund(id, lockedQuoteAmount ?? 0n, side === "SELL" ? quantity : 0n);
+        return makeOrder({ id, userId: id, side, symbol, price, quantity, lockedQuoteAmount });
+    }
+
+    test("a buy consumes every ask in price-time order and refunds price improvement", () => {
+        for (const price of [300n, 100n, 200n]) {
+            matchOrder(limit(String(price), "SELL", price), "stock");
+        }
+        const result = matchOrder(limit("buyer", "BUY", 300n, 3n * unit), "stock");
+        expect(result.fills.map(f => f.price)).toEqual([100n, 200n, 300n]);
+        expect(result.refundQuote).toBe(300n);
+        expect(ORDERBOOK.SOL!.asks.size + ORDERBOOK.SOL!.bids.size).toBe(0);
+    });
+
+    test("a sell respects FIFO, highest bid and its limit across tree nodes", () => {
+        for (let price = 1n; price <= 80n; price++) {
+            matchOrder(limit(String(price), "BUY", price), "stock");
+        }
+        matchOrder(limit("second", "BUY", 80n), "stock");
+        const result = matchOrder(limit("seller", "SELL", 2n, 81n * unit), "stock");
+        expect(result.fillRecords.map(f => f.buyOrderId)).toEqual([
+            "80", "second", ...Array.from({ length: 78 }, (_, i) => String(79 - i)),
+        ]);
+        expect(ORDERBOOK.SOL!.bids.maxKey()).toBe(1n);
+        expect(ORDERBOOK.SOL!.asks.minKey()).toBe(2n);
+    });
+
+    test("a changed book can spend only this market buy's reservation", () => {
+        matchOrder(limit("cheap", "SELL", 100n), "stock");
+        const budget = estimateMarketBuy(symbol, unit).estimatedQuote;
+        matchOrder(limit("other", "BUY", 100n), "stock");
+        const ask = limit("expensive", "SELL", 200n);
+        matchOrder(ask, "stock");
+        fund("buyer", budget + 500n, 0n);
+        const result = matchOrder(makeOrder({
+            id: "market", userId: "buyer", side: "BUY", symbol, type: "MARKET", lockedQuoteAmount: budget,
+        }), "stock");
+        expect(result.filledQuantity).toBe(unit / 2n);
+        expect(result.actualQuote).toBe(budget);
+        expect(BALANCES.buyer!.INR!.locked).toBe(500n);
+        expect(ask.filledQuantity).toBe(unit / 2n);
+        expect(BALANCES.expensive!.INR!.available).toBe(budget);
+    });
+
+    test("two half-paise asks debit and credit one paise in total", () => {
+        for (const id of ["a", "b"]) matchOrder(limit(id, "SELL", 1n, unit / 2n), "stock");
+        const budget = estimateMarketBuy(symbol, unit).estimatedQuote;
+        fund("buyer", budget, 0n);
+        const result = matchOrder(makeOrder({
+            id: "market", userId: "buyer", side: "BUY", symbol, type: "MARKET", lockedQuoteAmount: budget,
+        }), "stock");
+        expect(result.actualQuote).toBe(1n);
+        expect(result.filledQuantity).toBe(unit);
+        expect(BALANCES.a!.INR!.available + BALANCES.b!.INR!.available).toBe(1n);
+        expect(BALANCES.buyer!.INR!.locked).toBe(0n);
+    });
+
+    test("the market budget tracks exact cost across price levels even after a rounded debit", () => {
+        matchOrder(limit("a", "SELL", 1n, unit / 2n), "stock");
+        matchOrder(limit("b", "SELL", 2n), "stock");
+        expect(estimateMarketBuy(symbol, 3n * unit / 4n).estimatedQuote).toBe(1n);
+        fund("buyer", 1n, 0n);
+        const result = matchOrder(makeOrder({
+            id: "market", userId: "buyer", side: "BUY", symbol, type: "MARKET", lockedQuoteAmount: 1n,
+        }), "stock");
+        expect(result.fills.map(f => f.quantity)).toEqual([unit / 2n, unit / 4n]);
+        expect(result.actualQuote).toBe(1n);
+        expect(BALANCES.buyer!.INR!.locked).toBe(0n);
+    });
+
+    test("if even one base unit is unaffordable the entire reservation is refunded", () => {
+        const ask = limit("seller", "SELL", unit + 1n);
+        matchOrder(ask, "stock");
+        fund("buyer", 1n, 0n);
+        const result = matchOrder(makeOrder({
+            id: "market", userId: "buyer", side: "BUY", symbol, type: "MARKET", lockedQuoteAmount: 1n,
+        }), "stock");
+        expect(result.status).toBe("CANCELLED");
+        expect(result.fills).toHaveLength(0);
+        expect(result.refundQuote).toBe(1n);
+        expect(BALANCES.buyer!.INR!.available).toBe(1n);
+        expect(ask.filledQuantity).toBe(0n);
+    });
+
+    test("a partial buy carries rounding into its resting bid", () => {
+        matchOrder(limit("a", "SELL", 1n, unit / 2n), "stock");
+        const bid = limit("buyer", "BUY", 1n);
+        const first = matchOrder(bid, "stock");
+        expect(bid.lockedQuoteAmount).toBe(BALANCES.buyer!.INR!.locked);
+        const estimate = estimateMarketSell(symbol, unit / 2n);
+        const last = matchOrder(limit("b", "SELL", 1n, unit / 2n), "stock");
+        expect(estimate.estimatedQuote).toBe(last.actualQuote);
+        expect(first.actualQuote + last.actualQuote).toBe(1n);
+        expect(BALANCES.buyer!.INR!.locked).toBe(0n);
+        expect(BALANCES.buyer!.SOL!.available).toBe(unit);
+    });
+
+    test("an underfunded later seller cannot leave a half-applied match", () => {
+        const first = limit("a", "SELL", 100n);
+        matchOrder(first, "stock");
+        matchOrder(limit("b", "SELL", 200n), "stock");
+        BALANCES.b!.SOL!.locked = 0n;
+        const buy = limit("buyer", "BUY", 200n, 2n * unit);
+        expect(() => matchOrder(buy, "stock")).toThrow();
+        expect(first.filledQuantity).toBe(0n);
+        expect(buy.filledQuantity).toBe(0n);
+        expect(ORDERBOOK.SOL!.asks.size).toBe(2);
+        expect(BALANCES.buyer!.INR!.locked).toBe(400n);
     });
 });
 
@@ -169,7 +297,7 @@ describe("matchOrder market refunds", () => {
             bids: createTree(),
         };
         BALANCES.buyer = {
-            INR: { available: 0n, locked: parseInr(12000), balanceId: "inr-buyer" },
+            INR: { available: 0n, locked: parseInr(12321), balanceId: "inr-buyer" },
             SOL: { available: 0n, locked: 0n, balanceId: "sol-buyer" },
         };
         BALANCES["seller-1"] = {
@@ -184,6 +312,7 @@ describe("matchOrder market refunds", () => {
             symbol: "SOL",
             price: parsePrice(111),
             quantity: parseQuantity(111, "SOL"),
+            lockedQuoteAmount: parseInr(12321),
         });
 
         const result = matchOrder(buyOrder, "stock-id");

@@ -39,16 +39,13 @@ export function queueFillsInsert(fills: DbFillRecord[]) {
 
 export function queueBalanceUpdate(
     balanceId: string,
-    available: bigint | number,
-    locked: bigint | number,
+    available: bigint,
+    locked: bigint,
     symbol: string = "INR"
 ) {
+    if (available < 0n || locked < 0n) throw new Error(`Negative ${symbol} balance: ${balanceId}`);
     if (!balanceId) return;
-    const availBi = typeof available === "bigint" ? available : BigInt(Math.round(available));
-    const lockedBi = typeof locked === "bigint" ? locked : BigInt(Math.round(locked));
-    const safeAvail = availBi < 0n ? 0n : availBi;
-    const safeLocked = lockedBi < 0n ? 0n : lockedBi;
-    balanceBuffer.set(balanceId, { balanceId, available: safeAvail, locked: safeLocked, symbol });
+    balanceBuffer.set(balanceId, { balanceId, available, locked, symbol });
     startFlushTimerIfNeeded();
 }
 

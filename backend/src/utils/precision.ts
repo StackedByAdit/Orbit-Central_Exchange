@@ -140,13 +140,11 @@ export function calculateQuote(
     symbol: string,
     rounding: RoundingMode = "half_up"
 ): bigint {
-    if (baseQuantity === 0n || priceInPaise === 0n) {
-        return 0n;
-    }
+    return roundQuote(baseQuantity * priceInPaise, symbol, rounding);
+}
 
-    const scale = getAssetScale(symbol);
-    const divisor = 10n ** BigInt(scale.decimals);
-    const numerator = baseQuantity * priceInPaise;
+export function roundQuote(numerator: bigint, symbol: string, rounding: RoundingMode = "half_up"): bigint {
+    const divisor = 10n ** BigInt(getAssetScale(symbol).decimals);
 
     if (rounding === "up") {
         return (numerator + divisor - 1n) / divisor;
@@ -155,6 +153,12 @@ export function calculateQuote(
         return numerator / divisor;
     }
     return (numerator + divisor / 2n) / divisor;
+}
+
+// A partial fill may already have paid the fractional paise on the remaining bid.
+export function remainingBidLock(spent: bigint, remaining: bigint, price: bigint, symbol: string): bigint {
+    if (remaining === 0n) return 0n;
+    return roundQuote(spent + remaining * price, symbol, "up") - roundQuote(spent, symbol);
 }
 
 export function calculateFee(quotePaise: bigint, bps: bigint, rounding: RoundingMode = "up"): bigint {

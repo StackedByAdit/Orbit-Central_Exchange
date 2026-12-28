@@ -88,8 +88,8 @@ function publishMatchEvents(order: MemoryOrder, stockId: string, result: MatchRe
 }
 
 export async function executeOrder(order: MemoryOrder, stockId: string): Promise<MatchResult> {
-    ORDERS.push(order);
     const result = matchOrder(order, stockId);
+    ORDERS.push(order);
 
     persistMatchResult(order, stockId, result);
     publishMatchEvents(order, stockId, result);
