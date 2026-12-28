@@ -183,6 +183,19 @@ describe("price priority and reserved funds", () => {
         expect(BALANCES.buyer!.INR!.available).toBe(1n);
         expect(ask.filledQuantity).toBe(0n);
     });
+
+    test("a partial buy carries rounding into its resting bid", () => {
+        matchOrder(limit("a", "SELL", 1n, unit / 2n), "stock");
+        const bid = limit("buyer", "BUY", 1n);
+        const first = matchOrder(bid, "stock");
+        expect(bid.lockedQuoteAmount).toBe(BALANCES.buyer!.INR!.locked);
+        const estimate = estimateMarketSell(symbol, unit / 2n);
+        const last = matchOrder(limit("b", "SELL", 1n, unit / 2n), "stock");
+        expect(estimate.estimatedQuote).toBe(last.actualQuote);
+        expect(first.actualQuote + last.actualQuote).toBe(1n);
+        expect(BALANCES.buyer!.INR!.locked).toBe(0n);
+        expect(BALANCES.buyer!.SOL!.available).toBe(unit);
+    });
 });
 
 describe("matchOrder market refunds", () => {
