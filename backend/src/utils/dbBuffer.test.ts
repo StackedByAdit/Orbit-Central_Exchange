@@ -5,6 +5,11 @@ import type { MemoryOrder } from "../types/order";
 import { parsePrice, parseQuantity } from "./precision";
 
 describe("dbBuffer error recovery", () => {
+    test("rejects negative balances instead of concealing a ledger error", () => {
+        expect(() => queueBalanceUpdate("bal-1", 1n, -1n)).toThrow();
+        expect(() => queueBalanceUpdate("bal-1", -1n, 1n)).toThrow();
+    });
+
     test("re-queues orders, fills, and balances when transaction fails", async () => {
         const order: MemoryOrder = {
             id: "retry-ord-1",
