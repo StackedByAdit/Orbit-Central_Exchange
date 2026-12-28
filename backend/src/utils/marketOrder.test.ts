@@ -126,6 +126,23 @@ describe("price priority and reserved funds", () => {
         expect(ORDERBOOK.SOL!.bids.maxKey()).toBe(1n);
         expect(ORDERBOOK.SOL!.asks.minKey()).toBe(2n);
     });
+
+    test("a changed book can spend only this market buy's reservation", () => {
+        matchOrder(limit("cheap", "SELL", 100n), "stock");
+        const budget = estimateMarketBuy(symbol, unit).estimatedQuote;
+        matchOrder(limit("other", "BUY", 100n), "stock");
+        const ask = limit("expensive", "SELL", 200n);
+        matchOrder(ask, "stock");
+        fund("buyer", budget + 500n, 0n);
+        const result = matchOrder(makeOrder({
+            id: "market", userId: "buyer", side: "BUY", symbol, type: "MARKET", lockedQuoteAmount: budget,
+        }), "stock");
+        expect(result.filledQuantity).toBe(unit / 2n);
+        expect(result.actualQuote).toBe(budget);
+        expect(BALANCES.buyer!.INR!.locked).toBe(500n);
+        expect(ask.filledQuantity).toBe(unit / 2n);
+        expect(BALANCES.expensive!.INR!.available).toBe(budget);
+    });
 });
 
 describe("matchOrder market refunds", () => {
