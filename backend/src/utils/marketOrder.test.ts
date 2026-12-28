@@ -196,6 +196,19 @@ describe("price priority and reserved funds", () => {
         expect(BALANCES.buyer!.INR!.locked).toBe(0n);
         expect(BALANCES.buyer!.SOL!.available).toBe(unit);
     });
+
+    test("an underfunded later seller cannot leave a half-applied match", () => {
+        const first = limit("a", "SELL", 100n);
+        matchOrder(first, "stock");
+        matchOrder(limit("b", "SELL", 200n), "stock");
+        BALANCES.b!.SOL!.locked = 0n;
+        const buy = limit("buyer", "BUY", 200n, 2n * unit);
+        expect(() => matchOrder(buy, "stock")).toThrow();
+        expect(first.filledQuantity).toBe(0n);
+        expect(buy.filledQuantity).toBe(0n);
+        expect(ORDERBOOK.SOL!.asks.size).toBe(2);
+        expect(BALANCES.buyer!.INR!.locked).toBe(400n);
+    });
 });
 
 describe("matchOrder market refunds", () => {
