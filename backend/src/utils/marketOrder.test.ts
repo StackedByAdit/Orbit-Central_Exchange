@@ -83,6 +83,51 @@ describe("marketOrder utils", () => {
     });
 });
 
+describe("price priority and reserved funds", () => {
+    const symbol = "SOL";
+    const unit = parseQuantity(1, symbol);
+
+    function fund(userId: string, inr: bigint, sol: bigint) {
+        BALANCES[userId] = {
+            INR: { available: 0n, locked: inr, balanceId: userId + "-inr" },
+            SOL: { available: 0n, locked: sol, balanceId: userId + "-sol" },
+        };
+    }
+
+    beforeEach(() => {
+        ORDERBOOK.SOL = { asks: createTree(), bids: createTree() };
+    });
+
+    function limit(id: string, side: "BUY" | "SELL", price: bigint, quantity = unit) {
+        const lockedQuoteAmount = side === "BUY" ? calculateQuote(quantity, price, symbol, "up") : undefined;
+        fund(id, lockedQuoteAmount ?? 0n, side === "SELL" ? quantity : 0n);
+        return makeOrder({ id, userId: id, side, symbol, price, quantity, lockedQuoteAmount });
+    }
+
+    test("a buy consumes every ask in price-time order and refunds price improvement", () => {
+        for (const price of [300n, 100n, 200n]) {
+            matchOrder(limit(String(price), "SELL", price), "stock");
+        }
+        const result = matchOrder(limit("buyer", "BUY", 300n, 3n * unit), "stock");
+        expect(result.fills.map(f => f.price)).toEqual([100n, 200n, 300n]);
+        expect(result.refundQuote).toBe(300n);
+        expect(ORDERBOOK.SOL!.asks.size + ORDERBOOK.SOL!.bids.size).toBe(0);
+    });
+
+    test("a sell respects FIFO, highest bid and its limit across tree nodes", () => {
+        for (let price = 1n; price <= 80n; price++) {
+            matchOrder(limit(String(price), "BUY", price), "stock");
+        }
+        matchOrder(limit("second", "BUY", 80n), "stock");
+        const result = matchOrder(limit("seller", "SELL", 2n, 81n * unit), "stock");
+        expect(result.fillRecords.map(f => f.buyOrderId)).toEqual([
+            "80", "second", ...Array.from({ length: 78 }, (_, i) => String(79 - i)),
+        ]);
+        expect(ORDERBOOK.SOL!.bids.maxKey()).toBe(1n);
+        expect(ORDERBOOK.SOL!.asks.minKey()).toBe(2n);
+    });
+});
+
 describe("matchOrder market refunds", () => {
     test("market buy refunds unused locked INR", async () => {
         seedBook("SOL");
