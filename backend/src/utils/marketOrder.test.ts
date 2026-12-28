@@ -143,6 +143,32 @@ describe("price priority and reserved funds", () => {
         expect(ask.filledQuantity).toBe(unit / 2n);
         expect(BALANCES.expensive!.INR!.available).toBe(budget);
     });
+
+    test("two half-paise asks debit and credit one paise in total", () => {
+        for (const id of ["a", "b"]) matchOrder(limit(id, "SELL", 1n, unit / 2n), "stock");
+        const budget = estimateMarketBuy(symbol, unit).estimatedQuote;
+        fund("buyer", budget, 0n);
+        const result = matchOrder(makeOrder({
+            id: "market", userId: "buyer", side: "BUY", symbol, type: "MARKET", lockedQuoteAmount: budget,
+        }), "stock");
+        expect(result.actualQuote).toBe(1n);
+        expect(result.filledQuantity).toBe(unit);
+        expect(BALANCES.a!.INR!.available + BALANCES.b!.INR!.available).toBe(1n);
+        expect(BALANCES.buyer!.INR!.locked).toBe(0n);
+    });
+
+    test("the market budget tracks exact cost across price levels even after a rounded debit", () => {
+        matchOrder(limit("a", "SELL", 1n, unit / 2n), "stock");
+        matchOrder(limit("b", "SELL", 2n), "stock");
+        expect(estimateMarketBuy(symbol, 3n * unit / 4n).estimatedQuote).toBe(1n);
+        fund("buyer", 1n, 0n);
+        const result = matchOrder(makeOrder({
+            id: "market", userId: "buyer", side: "BUY", symbol, type: "MARKET", lockedQuoteAmount: 1n,
+        }), "stock");
+        expect(result.fills.map(f => f.quantity)).toEqual([unit / 2n, unit / 4n]);
+        expect(result.actualQuote).toBe(1n);
+        expect(BALANCES.buyer!.INR!.locked).toBe(0n);
+    });
 });
 
 describe("matchOrder market refunds", () => {
